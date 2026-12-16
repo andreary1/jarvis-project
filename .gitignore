@@ -11,3 +11,6 @@
   <script src="app.js" defer></script>
 </body>
 </html>
+__pycache__/
+.venv/
+.env

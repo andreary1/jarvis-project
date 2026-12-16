@@ -6,8 +6,36 @@
   <title>JARVIS</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
-  <!-- Painel a implementar -->
+<body data-state="DESCONECTADO">
+  <main class="panel">
+    <header class="top">
+      <h1>JARVIS</h1>
+      <p class="conn" id="conn"><span class="dot" aria-hidden="true"></span><span id="conn-text">Conectando…</span></p>
+    </header>
+
+    <section class="stage" aria-label="Estado do assistente">
+      <div class="orb" aria-hidden="true">
+        <span class="ring r1"></span>
+        <span class="ring r2"></span>
+        <span class="core"></span>
+      </div>
+      <p class="state" id="state" role="status" aria-live="polite">Desconectado</p>
+      <button type="button" id="activate" class="btn" disabled>Desconectado</button>
+    </section>
+
+    <section class="log" aria-live="polite">
+      <article class="card">
+        <h2>Você disse</h2>
+        <p id="transcript" class="text empty">Aguardando sua fala.</p>
+      </article>
+      <article class="card">
+        <h2>JARVIS</h2>
+        <p id="response" class="text empty">Sem resposta ainda.</p>
+      </article>
+    </section>
+
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
   <script src="app.js" defer></script>
 </body>
 </html>
