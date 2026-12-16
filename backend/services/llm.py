@@ -1,12 +1,4 @@
-"""Camada de IA local: conversa com o Ollama via HTTP (somente stdlib).
-
-Por que chamada direta ao Ollama (fallback atual) e não o OpenJarvis: o
-PyPI tem "openjarvis" 1.0.2 (origem/API não validadas), e o instalador oficial
-clona o repositório e compila uma extensão Rust (MSVC), pesado demais para o
-prazo do MVP. `ask()` é o ponto único de substituição caso ele seja integrado depois.
-
-Interface pública: LLMError, ask(text) -> str, warmup() -> None.
-"""
+"""Cliente local do Ollama. A conversa pertence ao assistente, não ao cliente HTTP."""
 import json
 import socket
 import sys
@@ -17,69 +9,72 @@ from backend import config
 
 
 class LLMError(Exception):
-    """Falha do LLM; a mensagem é curta, em português, própria para o usuário."""
+    """Mensagem própria para o painel."""
 
 
-def _chat(text: str, timeout: float) -> str:
+def stream_answer(text, history=()):
+    if not text.strip():
+        raise LLMError("Não entendi a pergunta.")
+    messages = [{"role": "system", "content": config.LLM_SYSTEM_PROMPT}]
+    for question, answer in history:
+        messages.extend([{"role": "user", "content": question},
+                         {"role": "assistant", "content": answer}])
+    messages.append({"role": "user", "content": text.strip()})
     payload = {
-        "model": config.LLM_MODEL,
-        "stream": False,
-        "keep_alive": "30m",
-        "think": False,  # o raciocínio consome o num_predict e a resposta volta vazia
-        "options": {"num_predict": 120},
-        "messages": [
-            {"role": "system", "content": config.LLM_SYSTEM_PROMPT},
-            {"role": "user", "content": text},
-        ],
+        "model": config.LLM_MODEL, "stream": True, "keep_alive": "30m",
+        "think": config.LLM_THINK,
+        "options": {"num_predict": config.LLM_MAX_TOKENS, "num_ctx": 8192, "temperature": 0.3},
+        "messages": messages,
     }
     try:
         req = urllib.request.Request(
             config.OLLAMA_URL.rstrip("/") + "/api/chat",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=config.LLM_TIMEOUT_S) as resp:
+            received = False
+            for line in resp:
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                if data.get("error"):
+                    raise LLMError("Falha durante a geração no Ollama.")
+                piece = (data.get("message") or {}).get("content", "")
+                if not isinstance(piece, str):
+                    raise ValueError
+                if piece:
+                    received |= bool(piece.strip())
+                    yield piece
+                if data.get("done"):
+                    if data.get("done_reason") == "length":
+                        raise LLMError("Resposta interrompida pelo limite de tokens. Peça uma parte por vez.")
+                    if not received:
+                        raise LLMError("O modelo não gerou resposta.")
+                    return
+            raise LLMError("A conexão com o Ollama terminou antes da resposta completa.")
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise LLMError(f"Modelo {config.LLM_MODEL} não está instalado no Ollama.") from e
-        raise LLMError("O Ollama retornou um erro.") from e
+        raise LLMError(f"O Ollama retornou erro HTTP {e.code}.") from e
     except (socket.timeout, TimeoutError) as e:
         raise LLMError("O modelo demorou demais para responder.") from e
     except urllib.error.URLError as e:
-        if isinstance(e.reason, (socket.timeout, TimeoutError)):
-            raise LLMError("O modelo demorou demais para responder.") from e
         raise LLMError("Não consegui falar com o Ollama. Ele está em execução?") from e
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, AttributeError) as e:
         raise LLMError("Resposta inválida do Ollama.") from e
-    return str((data.get("message") or {}).get("content") or "").strip()
 
 
-def ask(text: str) -> str:
-    """Envia o texto ao modelo e devolve uma resposta curta em português."""
-    if not text or not text.strip():
-        raise LLMError("Não entendi a pergunta.")
-    answer = _chat(text.strip(), config.LLM_TIMEOUT_S)
-    if not answer:
-        raise LLMError("O modelo não gerou resposta.")
-    return answer
+def ask(text: str, history=()) -> str:
+    return "".join(stream_answer(text, history)).strip()
 
 
-def warmup() -> None:
-    """Carrega o modelo na memória; nunca levanta exceção."""
-    try:
-        _chat("Olá", config.LLM_TIMEOUT_S)
-    except Exception:
-        pass
+def warmup():
+    ask("Responda apenas OK.")
 
 
 if __name__ == "__main__":
-    for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8")
-    question = " ".join(sys.argv[1:]) or "Olá, quem é você?"
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     try:
-        print(ask(question))
+        print(ask(" ".join(sys.argv[1:]) or "Olá, quem é você?"))
     except LLMError as err:
-        print(f"ERRO: {err}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(f"ERRO: {err}")

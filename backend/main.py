@@ -33,21 +33,26 @@ async def broadcast(msg: dict) -> None:
 assistant = Assistant(broadcast)
 
 
-def _preload() -> None:
-    """Aquece os modelos em segundo plano; falhas aparecem só no log."""
-    for name in ("backend.services.llm:warmup", "backend.audio.transcriber:preload",
-                 "backend.audio.speaker:preload"):
-        mod, fn = name.split(":")
-        try:
-            getattr(__import__(mod, fromlist=[fn]), fn)()
-            log.info("pré-carregado: %s", mod)
-        except Exception as e:
-            log.warning("pré-carga falhou (%s): %s", mod, e)
+components = {config.LLM_MODEL: "carregando", "Whisper": "carregando", "Kokoro": "carregando"}
+
+
+async def _preload(label, load):
+    try:
+        await asyncio.to_thread(load)
+        components[label] = "pronto"
+        log.info("pré-carregado: %s", label)
+    except Exception as e:
+        log.exception("pré-carga falhou (%s)", label)
+        components[label] = str(e) if label == config.LLM_MODEL else "falha ao carregar"
+    await broadcast({"type": "health", "components": components.copy()})
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    asyncio.create_task(asyncio.to_thread(_preload))
+    from backend.audio import speaker, transcriber
+    from backend.services import llm
+    tasks = [asyncio.create_task(_preload(label, load)) for label, load in (
+        (config.LLM_MODEL, llm.warmup), ("Whisper", transcriber.preload), ("Kokoro", speaker.preload))]
     clap = None
     if config.CLAP_ENABLED:
         try:
@@ -60,6 +65,8 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             log.warning("palmas indisponíveis: %s", e)
     yield
+    for task in tasks:
+        task.cancel()
     if clap:
         clap.stop()
 
@@ -77,11 +84,16 @@ async def ws_endpoint(ws: WebSocket):
     await ws.accept()
     clients.add(ws)
     await ws.send_json({"type": "state", "state": assistant.state})
+    await ws.send_json({"type": "health", "components": components})
     try:
         while True:
             msg = await ws.receive_json()
             if msg.get("type") == "activate":
-                await assistant.activate()
+                await assistant.activate(background=True)
+            elif msg.get("type") == "interrupt":
+                await assistant.interrupt()
+            elif msg.get("type") == "clear" and assistant.state == "AGUARDANDO":
+                await assistant.clear_memory()
     except WebSocketDisconnect:
         pass
     finally:

@@ -8,18 +8,18 @@ Fluxo: botão (ou 2 palmas) → microfone → faster-whisper → LLM local → K
 - `backend/services/llm.py` — `ask(text)->str`, `LLMError`, `warmup()`. Ollama direto via HTTP (stdlib).
 - `backend/audio/` — `recorder.py` (Recorder, AudioError), `transcriber.py`, `speaker.py` (`speak()` bloqueante), `clap_detector.py`.
 - `backend/config.py` — todas as configs, via variáveis de ambiente.
-- WebSocket: servidor→cliente `state|transcript|response|error|reset`; cliente→servidor `{"type":"activate"}`.
+- WebSocket envia `state|health|transcript|partial|response|error|reset` e recebe `activate|interrupt|clear` pelo campo `type`.
 
 ## Decisões técnicas
 - **OpenJarvis não instalado**: o instalador oficial compila extensão Rust (MSVC) — pesado para o prazo. `ask()` é o ponto único de troca (há pacote `openjarvis` 1.0.x no PyPI, não avaliado).
 - Python 3.11 fixado em `.python-version`; `python` solto no PATH é 3.15 → sempre usar `python -m uv run`.
 - Rede com proxy TLS: usar `UV_SYSTEM_CERTS=1`. `winget install` precisa de `--source winget`.
-- Kokoro traz espeak-ng via pip; pt-BR com `lang_code='p'`, voz `pf_dora`. Whisper `base`, CPU, int8.
+- Kokoro usa a voz `pf_dora` em pt-BR. Whisper `small`, CPU, int8, beam 5.
 - Não grava enquanto fala: `speak()` bloqueia dentro de FALANDO; palmas são pausadas fora de AGUARDANDO.
-- LLM: `keep_alive=30m`, `num_predict=120`, timeout 120 s, resposta em ≤2 frases.
+- Ollama com Qwen 3.5 4B, streaming, até 768 tokens, timeout de leitura de 120 s. O Assistant mantém seis turnos completos em RAM e uma fila de fala por frase.
 
 ## Limitações conhecidas
-- CPU fraca/7,9 GB RAM: ~40 s de LLM e ~20 s de TTS por turno (antes de encurtar as respostas). Considere reduzir a resposta ou usar GPU.
+- O desempenho varia conforme a CPU, a memória disponível e o tamanho da resposta.
 - Palmas só validadas com sinais sintéticos; ajustar limiares com palmas reais.
-- Whisper `base` erra nomes ("Jervis"); `WHISPER_MODEL=small` melhora, com mais latência.
+- Para reduzir o consumo de memória, experimente `WHISPER_MODEL=base` e verifique a precisão em nomes e números.
 - E2E automatizado usa microfone simulado (`tests/e2e_fake_mic.py`); conversa com voz real no microfone precisa de teste manual.

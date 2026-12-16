@@ -5,7 +5,12 @@ mesmo que algum componente ainda não esteja pronto.
 """
 import asyncio
 import logging
+import re
+import threading
+from collections import deque
 from typing import Awaitable, Callable
+
+from backend import config
 
 log = logging.getLogger("jarvis")
 
@@ -19,6 +24,9 @@ class Assistant:
         self._broadcast = broadcast
         self.state = AGUARDANDO
         self._recorder = None
+        self.history = deque(maxlen=config.MEMORY_TURNS)
+        self.stop_voice = threading.Event()
+        self._turn = None
         self._lock = asyncio.Lock()  # impede duas conversas simultâneas
         self.clap = None  # ClapDetector opcional; pausado fora de AGUARDANDO
 
@@ -33,12 +41,29 @@ class Assistant:
         await self._broadcast({"type": "error", "message": message})
         await self._set_state(AGUARDANDO)
 
-    async def activate(self) -> None:
+    async def clear_memory(self):
+        async with self._lock:
+            if self.state == AGUARDANDO:
+                self.history.clear()
+                await self._broadcast({"type": "reset"})
+
+    async def interrupt(self):
+        if self.state == FALANDO:
+            self.stop_voice.set()
+            await self._set_state(PENSANDO)
+
+    async def activate(self, *, background=False) -> None:
         """Mesma função para o botão e para as palmas: alterna iniciar/encerrar escuta."""
         if self.state == AGUARDANDO:
-            await self._start_listening()
+            async with self._lock:
+                if self.state == AGUARDANDO:
+                    await self._start_listening()
         elif self.state == OUVINDO:
-            await self._finish_conversation()
+            if background:
+                if self._turn is None or self._turn.done():
+                    self._turn = asyncio.create_task(self._finish_conversation())
+            else:
+                await self._finish_conversation()
         # PENSANDO/FALANDO: ignorado (também suspende palmas e botão)
 
     async def _start_listening(self) -> None:
@@ -46,6 +71,8 @@ class Assistant:
 
         await self._broadcast({"type": "reset"})
         try:
+            if self.clap:
+                self.clap.pause()
             self._recorder = Recorder()
             self._recorder.start()
         except AudioError as e:
@@ -65,7 +92,7 @@ class Assistant:
 
     async def _finish_conversation(self) -> None:
         from backend.audio.recorder import AudioError
-        from backend.services.llm import LLMError, ask
+        from backend.services.llm import LLMError
 
         async with self._lock:
             if self.state != OUVINDO or self._recorder is None:
@@ -82,13 +109,7 @@ class Assistant:
                     return
                 await self._broadcast({"type": "transcript", "text": text})
 
-                answer = await asyncio.to_thread(ask, text)
-                await self._broadcast({"type": "response", "text": answer})
-
-                await self._set_state(FALANDO)
-                from backend.audio.speaker import speak
-
-                await asyncio.to_thread(speak, answer)  # bloqueante: não grava enquanto fala
+                await self._respond(text)
                 await self._set_state(AGUARDANDO)
             except AudioError as e:
                 await self._error(str(e))
@@ -97,3 +118,43 @@ class Assistant:
             except Exception:
                 log.exception("falha inesperada")
                 await self._error("Algo deu errado. Tente novamente.")
+
+    async def _read_aloud(self, queue):
+        from backend.audio.speaker import speak
+
+        while (sentence := await queue.get()) is not None:
+            if self.stop_voice.is_set():
+                return
+            if self.state != FALANDO:
+                await self._set_state(FALANDO)
+            await asyncio.to_thread(speak, sentence, self.stop_voice)
+
+    async def _respond(self, text):
+        from backend.services.llm import stream_answer
+
+        self.stop_voice.clear()
+        queue = asyncio.Queue()
+        reader = asyncio.create_task(self._read_aloud(queue))
+        stream = stream_answer(text, tuple(self.history))
+        answer = pending = ""
+        try:
+            while (piece := await asyncio.to_thread(next, stream, None)) is not None:
+                answer += piece
+                await self._broadcast({"type": "partial", "text": answer})
+                pending += piece
+                sentences = re.split(r"(?<=[.!?])\s+|\n+", pending)
+                pending = sentences.pop()
+                for sentence in sentences:
+                    if sentence.strip():
+                        queue.put_nowait(sentence.strip())
+            answer = answer.strip()
+            self.history.append((text, answer))
+            await self._broadcast({"type": "response", "text": answer})
+            if pending.strip():
+                queue.put_nowait(pending.strip())
+        except BaseException:
+            self.stop_voice.set()
+            raise
+        finally:
+            queue.put_nowait(None)
+            await reader

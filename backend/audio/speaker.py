@@ -23,7 +23,7 @@ def _get_pipeline():
 
 def preload() -> None:
     try:
-        _get_pipeline()
+        _get_pipeline().load_voice(config.TTS_VOICE)
     except Exception as exc:
         raise AudioError("Falha ao carregar a voz (Kokoro).") from exc
 
@@ -40,13 +40,20 @@ def synthesize(text: str) -> np.ndarray:
     return np.concatenate(parts)
 
 
-def speak(text: str) -> None:
+def speak(text: str, stop=None) -> None:
     text = (text or "").strip()
     if not text:
         return
     audio = synthesize(text)
     try:
+        if stop is not None and stop.is_set():
+            return
         sd.play(audio, TTS_RATE)
+        if stop is not None:
+            while sd.get_stream().active:
+                if stop.wait(0.05):
+                    sd.stop()
+                    return
         sd.wait()
     except Exception as exc:
         sd.stop()

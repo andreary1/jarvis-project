@@ -27,5 +27,6 @@ def transcribe(audio: np.ndarray) -> str:
     if audio.size == 0:
         return ""
     segments, _ = _get_model().transcribe(
-        audio, language=config.WHISPER_LANG, vad_filter=True, beam_size=1)
+        audio, language=config.WHISPER_LANG, vad_filter=True, beam_size=5,
+        condition_on_previous_text=False)
     return " ".join(s.text.strip() for s in segments).strip()

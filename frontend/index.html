@@ -12,6 +12,7 @@
       <h1>JARVIS</h1>
       <p class="conn" id="conn"><span class="dot" aria-hidden="true"></span><span id="conn-text">Conectando…</span></p>
     </header>
+    <div id="health" class="health"></div>
 
     <section class="stage" aria-label="Estado do assistente">
       <div class="orb" aria-hidden="true">
@@ -21,6 +22,7 @@
       </div>
       <p class="state" id="state" role="status" aria-live="polite">Desconectado</p>
       <button type="button" id="activate" class="btn" disabled>Desconectado</button>
+      <button type="button" id="clear" disabled>Limpar conversa</button>
     </section>
 
     <section class="log" aria-live="polite">
@@ -28,7 +30,7 @@
         <h2>Você disse</h2>
         <p id="transcript" class="text empty">Aguardando sua fala.</p>
       </article>
-      <article class="card">
+      <article class="card" aria-live="off">
         <h2>JARVIS</h2>
         <p id="response" class="text empty">Sem resposta ainda.</p>
       </article>

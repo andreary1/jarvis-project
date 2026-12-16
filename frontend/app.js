@@ -9,7 +9,7 @@
     AGUARDANDO: ["Aguardando", "Ativar JARVIS", true],
     OUVINDO: ["Ouvindo", "Parar e enviar", true],
     PENSANDO: ["Pensando…", "Pensando…", false],
-    FALANDO: ["Falando…", "Falando…", false],
+    FALANDO: ["Falando…", "Interromper voz", true],
     DESCONECTADO: ["Desconectado", "Desconectado", false],
   };
   const EMPTY_T = "Aguardando sua fala.";
@@ -34,6 +34,7 @@
     el.state.textContent = stateText;
     el.btn.textContent = btnText;
     el.btn.disabled = !enabled;
+    $("clear").disabled = s !== "AGUARDANDO";
     if (s === "OUVINDO" && prev !== "OUVINDO") {
       setText(el.transcript, "", EMPTY_T);
       setText(el.response, "", EMPTY_R);
@@ -59,8 +60,17 @@
       try { m = JSON.parse(ev.data); } catch { return; }
       if (!m || typeof m !== "object") return;
       switch (m.type) {
+        case "health":
+          $("health").textContent = Object.entries(m.components).map(([k,v]) => k + " · " + v).join("   /   ");
+          break;
+        case "reset":
+          setText(el.transcript, "", EMPTY_T);
+          setText(el.response, "", EMPTY_R);
+          clearError();
+          break;
         case "state": setState(m.state); break;
         case "transcript": setText(el.transcript, String(m.text ?? ""), EMPTY_T); break;
+        case "partial":
         case "response": setText(el.response, String(m.text ?? ""), EMPTY_R); break;
         case "error": showError(String(m.message || "Ocorreu um erro.")); break;
       }
@@ -80,8 +90,15 @@
     timer = setTimeout(connect, delay);
   }
 
+  $("clear").addEventListener("click", () => {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: "clear"}));
+  });
   el.btn.addEventListener("click", () => {
     if (sent || el.btn.disabled || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (state === "FALANDO") {
+      ws.send(JSON.stringify({type: "interrupt"}));
+      return;
+    }
     if (state !== "AGUARDANDO" && state !== "OUVINDO") return;
     sent = true; // evita duplo clique; destravado na próxima mudança de estado
     ws.send(JSON.stringify({ type: "activate" }));

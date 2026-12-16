@@ -17,17 +17,22 @@ async def main():
     rec.Recorder = FakeRec
     log = []
     async def bc(m):
-        log.append(m); print(f"[{time.strftime('%X')}]", m)
+        log.append(m)
+        if m["type"] != "partial":
+            print(f"[{time.strftime('%X')}]", m)
     a = Assistant(bc)
     for f in FRASES:
         s = synthesize(f).astype(np.float32)
-        FakeRec.audio = s[::3][: len(s) // 3]  # 24k -> 8k? corrigir abaixo
+        log.clear()
         # reamostra 24 kHz -> 16 kHz por interpolação linear
         n = int(len(s) * 16000 / 24000)
         FakeRec.audio = np.interp(np.linspace(0, len(s) - 1, n), np.arange(len(s)), s).astype(np.float32)
         await a.activate(); assert a.state == "OUVINDO"
         await a.activate()
         assert a.state == "AGUARDANDO", a.state
+        assert not any(m["type"] == "error" for m in log), log[-3:]
+        assert any(m["type"] == "response" and m["text"].strip() for m in log)
+        assert any(m.get("state") == "FALANDO" for m in log)
     states = [m["state"] for m in log if m["type"] == "state"]
     print(states)
 asyncio.run(main())
